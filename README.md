@@ -20,6 +20,11 @@ An MCP server for automated first-order logic reasoning using Prover9, Mace4, an
 
 ### Installation
 
+**Prerequisites:** git, CMake, a C compiler, and [uv](https://docs.astral.sh/uv/). The setup script checks for these and prints the install command for anything missing.
+
+- macOS: `xcode-select --install` and `brew install cmake uv`
+- Debian/Ubuntu: `sudo apt-get install git cmake build-essential`, then `curl -LsSf https://astral.sh/uv/install.sh | sh`
+
 **Linux/macOS:**
 
 ```bash
