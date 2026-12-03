@@ -36,10 +36,13 @@ jobs:
           fi
 
       - name: Build LADR
+        env:
+          CFLAGS: -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types
         run: |
           cd ladr
           chmod +x ./run_cmake.sh
           ./run_cmake.sh
+          test -x bin/prover9 && test -x bin/mace4
 
       - name: Run tests
         run: |
