@@ -26,7 +26,7 @@ OS_NAME="$(uname -s)"
 function install_hint() {
 	local brew_pkg="$1"
 	local apt_pkg="$2"
-	if [[ "${OS_NAME}" == "Darwin" ]]; then
+	if [[ ${OS_NAME} == "Darwin" ]]; then
 		echo "brew install ${brew_pkg}"
 	else
 		echo "sudo apt-get install ${apt_pkg}"
@@ -37,22 +37,25 @@ function install_hint() {
 function check_dependencies() {
 	print_message "Checking dependencies..."
 	local missing=0
+	local hint
 
 	# Check for git
 	if ! command -v git &>/dev/null; then
-		print_error "Git is not installed. Please install it with: $(install_hint git git)"
+		hint="$(install_hint git git)"
+		print_error "Git is not installed. Please install it with: ${hint}"
 		missing=1
 	fi
 
 	# Check for cmake
 	if ! command -v cmake &>/dev/null; then
-		print_error "CMake is not installed. Please install it with: $(install_hint cmake cmake)"
+		hint="$(install_hint cmake cmake)"
+		print_error "CMake is not installed. Please install it with: ${hint}"
 		missing=1
 	fi
 
 	# Check for a C compiler (LADR is written in C)
 	if ! command -v cc &>/dev/null && ! command -v gcc &>/dev/null; then
-		if [[ "${OS_NAME}" == "Darwin" ]]; then
+		if [[ ${OS_NAME} == "Darwin" ]]; then
 			print_error "No C compiler found. Please install the Xcode Command Line Tools with: xcode-select --install"
 		else
 			print_error "Build tools are not installed. Please install them with: sudo apt-get install build-essential"
@@ -62,7 +65,7 @@ function check_dependencies() {
 
 	# Check for uv (manages the Python environment)
 	if ! command -v uv &>/dev/null; then
-		if [[ "${OS_NAME}" == "Darwin" ]]; then
+		if [[ ${OS_NAME} == "Darwin" ]]; then
 			print_error "uv is not installed. Please install it with: brew install uv"
 		else
 			print_error "uv is not installed. Please install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"
@@ -121,20 +124,23 @@ function setup_ladr() {
 	# LADR is pre-C99 code. Recent compilers (Apple clang, GCC 14+) reject
 	# implicit int and implicit function declarations as errors, so build it
 	# in gnu89 mode and keep the remaining legacy diagnostics as warnings.
-	export CFLAGS="${CFLAGS:-} -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types"
+	# Scope CFLAGS to a subshell so they do not leak into setup_venv().
+	(
+		export CFLAGS="${CFLAGS-} -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types"
 
-	# Check if run_cmake.sh exists
-	if [[ -f "./run_cmake.sh" ]]; then
-		chmod +x ./run_cmake.sh
-		./run_cmake.sh
-	else
-		# Manual build if script doesn't exist
-		mkdir -p build
-		cd build || exit
-		cmake ..
-		make
-		make install
-	fi
+		# Check if run_cmake.sh exists
+		if [[ -f "./run_cmake.sh" ]]; then
+			chmod +x ./run_cmake.sh
+			./run_cmake.sh
+		else
+			# Manual build if script doesn't exist
+			mkdir -p build
+			cd build || exit
+			cmake ..
+			make
+			make install
+		fi
+	)
 
 	# Check if prover9 was successfully built
 	if [[ -x "${MCP_LOGIC_ROOT}/ladr/bin/prover9" && -x "${MCP_LOGIC_ROOT}/ladr/bin/mace4" ]]; then
