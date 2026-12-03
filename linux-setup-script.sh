@@ -19,32 +19,68 @@ function print_error() {
 	echo -e "${RED}[ERROR]${NC} $1"
 }
 
+# Detect the platform so install hints match the user's package manager
+OS_NAME="$(uname -s)"
+
+# Print the install command for a package on this platform
+function install_hint() {
+	local brew_pkg="$1"
+	local apt_pkg="$2"
+	if [[ ${OS_NAME} == "Darwin" ]]; then
+		echo "brew install ${brew_pkg}"
+	else
+		echo "sudo apt-get install ${apt_pkg}"
+	fi
+}
+
 # Check if dependencies are installed
 function check_dependencies() {
 	print_message "Checking dependencies..."
+	local missing=0
+	local hint
 
 	# Check for git
 	if ! command -v git &>/dev/null; then
-		print_error "Git is not installed. Please install it with: sudo apt-get install git"
-		exit 1
-	fi
-
-	# Check for docker
-	if ! command -v docker &>/dev/null; then
-		print_error "Docker is not installed. Please follow the instructions at https://docs.docker.com/engine/install/"
-		exit 1
+		hint="$(install_hint git git)"
+		print_error "Git is not installed. Please install it with: ${hint}"
+		missing=1
 	fi
 
 	# Check for cmake
 	if ! command -v cmake &>/dev/null; then
-		print_error "CMake is not installed. Please install it with: sudo apt-get install cmake"
+		hint="$(install_hint cmake cmake)"
+		print_error "CMake is not installed. Please install it with: ${hint}"
+		missing=1
+	fi
+
+	# Check for a C compiler (LADR is written in C)
+	if ! command -v cc &>/dev/null && ! command -v gcc &>/dev/null; then
+		if [[ ${OS_NAME} == "Darwin" ]]; then
+			print_error "No C compiler found. Please install the Xcode Command Line Tools with: xcode-select --install"
+		else
+			print_error "Build tools are not installed. Please install them with: sudo apt-get install build-essential"
+		fi
+		missing=1
+	fi
+
+	# Check for uv (manages the Python environment)
+	if ! command -v uv &>/dev/null; then
+		if [[ ${OS_NAME} == "Darwin" ]]; then
+			print_error "uv is not installed. Please install it with: brew install uv"
+		else
+			print_error "uv is not installed. Please install it with: curl -LsSf https://astral.sh/uv/install.sh | sh"
+		fi
+		missing=1
+	fi
+
+	if [[ ${missing} -ne 0 ]]; then
+		print_error "Install the missing dependencies above, then run this script again."
 		exit 1
 	fi
 
-	# Check for build essentials
-	if ! command -v g++ &>/dev/null; then
-		print_error "Build tools are not installed. Please install them with: sudo apt-get install build-essential"
-		exit 1
+	# Docker is only needed for the optional container workflow
+	if ! command -v docker &>/dev/null; then
+		print_warning "Docker is not installed. It is only needed for ./run-mcp-logic.sh; local use works without it."
 	fi
 
 	print_message "All dependencies are installed."
@@ -64,36 +100,51 @@ function setup_ladr() {
 		echo
 		if [[ ${REPLY} =~ ^[Yy]$ ]]; then
 			rm -rf "${MCP_LOGIC_ROOT}/ladr"
-		else
-			print_message "Using existing LADR directory."
+		elif [[ -x "${MCP_LOGIC_ROOT}/ladr/bin/prover9" && -x "${MCP_LOGIC_ROOT}/ladr/bin/mace4" ]]; then
+			print_message "Using existing LADR build."
 			return
+		else
+			print_message "Existing LADR directory has no built binaries; building it now."
 		fi
 	fi
 
 	# Clone the LADR repository
-	print_message "Cloning LADR repository..."
-	git clone https://github.com/laitep/ladr.git "${MCP_LOGIC_ROOT}/ladr"
+	if [[ ! -d "${MCP_LOGIC_ROOT}/ladr" ]]; then
+		print_message "Cloning LADR repository..."
+		if ! git clone https://github.com/laitep/ladr.git "${MCP_LOGIC_ROOT}/ladr"; then
+			print_error "Failed to clone the LADR repository."
+			exit 1
+		fi
+	fi
 
 	# Build LADR
 	print_message "Building LADR..."
 	cd "${MCP_LOGIC_ROOT}/ladr" || exit
 
-	# Check if run_cmake.sh exists
-	if [[ -f "./run_cmake.sh" ]]; then
-		chmod +x ./run_cmake.sh
-		./run_cmake.sh
-	else
-		# Manual build if script doesn't exist
-		mkdir -p build
-		cd build || exit
-		cmake ..
-		make
-		make install
-	fi
+	# LADR is pre-C99 code. Recent compilers (Apple clang, GCC 14+) reject
+	# implicit int and implicit function declarations as errors, so build it
+	# in gnu89 mode and keep the remaining legacy diagnostics as warnings.
+	# Scope CFLAGS to a subshell so they do not leak into setup_venv().
+	(
+		export CFLAGS="${CFLAGS-} -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration -Wno-int-conversion -Wno-incompatible-pointer-types"
+
+		# Check if run_cmake.sh exists
+		if [[ -f "./run_cmake.sh" ]]; then
+			chmod +x ./run_cmake.sh
+			./run_cmake.sh
+		else
+			# Manual build if script doesn't exist
+			mkdir -p build
+			cd build || exit
+			cmake ..
+			make
+			make install
+		fi
+	)
 
 	# Check if prover9 was successfully built
-	if [[ -f "${MCP_LOGIC_ROOT}/ladr/bin/prover9" ]]; then
-		print_message "LADR (Prover9) built successfully!"
+	if [[ -x "${MCP_LOGIC_ROOT}/ladr/bin/prover9" && -x "${MCP_LOGIC_ROOT}/ladr/bin/mace4" ]]; then
+		print_message "LADR (Prover9 and Mace4) built successfully!"
 
 		# Create a symlink for Windows compatibility if it doesn't exist
 		if [[ ! -f "${MCP_LOGIC_ROOT}/ladr/bin/prover9.exe" ]]; then
@@ -129,78 +180,33 @@ function setup_venv() {
 		fi
 	fi
 
-	# Create virtual environment
-	print_message "Creating virtual environment..."
+	# Create the virtual environment and install the locked dependencies
+	print_message "Installing Python dependencies with uv..."
 	cd "${MCP_LOGIC_ROOT}" || exit
-	pip install uv
-	uv venv
+	if ! uv sync; then
+		print_error "uv sync failed. Please check the output above."
+		exit 1
+	fi
 
-	# Activate virtual environment and install dependencies
-	print_message "Installing dependencies..."
-	# shellcheck disable=SC1091
-	source "${MCP_LOGIC_ROOT}/.venv/bin/activate"
-	uv pip install -e .
+	if ! uv run python -c "import mcp_logic.server" &>/dev/null; then
+		print_error "The mcp_logic package could not be imported after installation."
+		exit 1
+	fi
 
 	print_message "Virtual environment setup complete."
 }
 
-# Create Docker files
+# Create run scripts and the Claude Desktop config
 function create_docker_files() {
-	print_message "Creating Docker files..."
+	print_message "Creating run scripts and Claude Desktop config..."
 
 	# Get the current directory (MCP-Logic project root)
 	MCP_LOGIC_ROOT="$(pwd)"
 	LADR_BIN_PATH="${MCP_LOGIC_ROOT}/ladr/bin"
+	# Claude Desktop does not inherit the shell PATH, so use uv's absolute path
+	UV_PATH="$(command -v uv)"
 
-	# Create Dockerfile
-	cat >"${MCP_LOGIC_ROOT}/Dockerfile" <<EOF
-# Dockerfile for mcp-logic with Prover9
-FROM python:3.12-slim
-
-# Install basic dependencies
-RUN apt-get update && apt-get install -y \\
-    git \\
-    curl \\
-    && apt-get clean \\
-    && rm -rf /var/lib/apt/lists/*
-
-# Set working directory
-WORKDIR /app
-
-# Copy application
-COPY . .
-
-# Create Python virtual environment in the correct location
-RUN pip install uv
-RUN uv venv .venv
-ENV PATH="/app/.venv/bin:\$PATH"
-
-# Install Python dependencies with specific versions
-RUN pip install --upgrade pip
-RUN pip install -e .
-RUN pip install requests==2.31.0
-RUN pip install docker>=7.0.0
-
-# Install other requirements if they exist
-RUN if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-
-# Create a directory to mount the local Prover9 binaries
-RUN mkdir -p /usr/local/prover9-mount
-
-# Create a wrapper script for Windows compatibility
-RUN echo '#!/bin/bash' > /usr/local/prover9-mount/prover9.exe && \\
-    echo '/usr/local/prover9-mount/prover9 "\$@"' >> /usr/local/prover9-mount/prover9.exe && \\
-    chmod +x /usr/local/prover9-mount/prover9.exe
-
-# Set environment variables
-ENV DOCKER_HOST=unix:///var/run/docker.sock
-
-# Expose ports - try multiple ports in case some are in use
-EXPOSE 8888 8889 8890 8891 8892
-
-# Command to run the server
-CMD ["sh", "-c", "uv --directory /app run python -m mcp_logic --prover-path /usr/local/prover9-mount"]
-EOF
+	# The Dockerfile is maintained in the repository; do not regenerate it.
 
 	# Create Linux run script
 	cat >"${MCP_LOGIC_ROOT}/run-mcp-logic.sh" <<EOF
@@ -355,7 +361,7 @@ EOF
 {
   "mcpServers": {
     "mcp-logic": {
-      "command": "uv",
+      "command": "${UV_PATH}",
       "args": [
         "--directory", 
         "${MCP_LOGIC_ROOT}",
